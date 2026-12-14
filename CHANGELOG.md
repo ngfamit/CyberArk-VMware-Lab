@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Changed
+- `Scripts\04-DeployDC.ps1`: the lab CA now publishes its CRL and CA certificate over HTTP and writes those URLs, before the LDAP ones, into every certificate it issues. Before, an Enterprise CA wrote only `ldap:///` locations. Edge cannot fetch those, and on a PSM server the hardening policy `RequireOnlineRevocationChecksForLocalAnchors` makes Edge refuse a site whose revocation it cannot check. PSM web connectors to lab-CA sites therefore failed with "element not found". The script adds an IIS virtual directory `/CertEnroll` on DC01 (with double escaping allowed for the `+` in delta CRL names), sets the HTTP entries of `CRLPublicationURLs`/`CACertPublicationURLs` to be included in issued certificates, and republishes the CRL. Verified by hand on an existing lab CA on 2026-12-14 (revocation of a test certificate seen over HTTP from COMP01). The scripted path in a fresh deploy is UNTESTED, feedback welcome. Existing labs: apply the same settings on DC01, then reissue certificates (only new certificates carry the HTTP URLs); for Conjur rerun `Deploy-Optional.ps1 -Feature ConjurImportCertificates`.
+
 ## [1.7.1] - 2026-12-10
 
 ### Added

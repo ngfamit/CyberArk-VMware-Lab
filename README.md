@@ -280,6 +280,7 @@ Multiple steps can be combined:
 - Promotes DC01 to a domain controller for `cyberark.lab`
 - Configures DNS and waits for AD services to stabilise
 - Reboots automatically
+- Installs the Enterprise CA `CyberArk-Lab-CA` and publishes its CRL and CA certificate over HTTP (`http://DC01.cyberark.lab/CertEnroll/`), listed before LDAP in every certificate it issues. Edge on a hardened PSM server and non-domain clients can only check revocation over HTTP. *(HTTP CDP part UNTESTED in a fresh deploy, feedback welcome.)*
 
 ### `Scripts\05-DomainJoin.ps1` — Domain Join
 - Joins COMP01 to `cyberark.lab` (VAULT01 stays standalone — Vault must not be domain-joined)

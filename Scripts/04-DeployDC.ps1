@@ -157,6 +157,31 @@ Install-AdcsCertificationAuthority ``
 
 Write-Host "Enterprise CA installed"
 
+# HTTP CRL/AIA locations (UNTESTED in a fresh deploy; same settings verified by hand on the lab CA).
+# An Enterprise CA writes only ldap:/// CDP/AIA URLs into the certificates it issues. Chromium browsers
+# (Edge on a PSM server, with its RequireOnlineRevocationChecksForLocalAnchors hardening) and
+# non-domain clients cannot use LDAP, so their revocation check fails. Serve CertEnroll over HTTP
+# from the IIS that ADCS-Web-Enrollment brings, and put the HTTP URLs first into new certificates.
+Import-Module WebAdministration
+if (-not (Get-WebVirtualDirectory -Site 'Default Web Site' -Name CertEnroll)) {
+    New-WebVirtualDirectory -Site 'Default Web Site' -Name CertEnroll -PhysicalPath 'C:\Windows\System32\CertSrv\CertEnroll' | Out-Null
+}
+# delta CRLs are named <CA>+.crl; IIS rejects '+' unless double escaping is allowed
+Set-WebConfigurationProperty -PSPath 'IIS:\Sites\Default Web Site\CertEnroll' ``
+    -Filter system.webServer/security/requestFiltering -Name allowDoubleEscaping -Value `$true
+# flags: CDP 6 = into the CDP + Freshest CRL extensions of issued certs; AIA 2 = into the AIA extension
+certutil -setreg CA\CRLPublicationURLs '65:C:\Windows\system32\CertSrv\CertEnroll\%3%8%9.crl\n6:http://%1/CertEnroll/%3%8%9.crl\n79:ldap:///CN=%7%8,CN=%2,CN=CDP,CN=Public Key Services,CN=Services,%6%10\n0:file://%1/CertEnroll/%3%8%9.crl' | Out-Null
+certutil -setreg CA\CACertPublicationURLs '1:C:\Windows\system32\CertSrv\CertEnroll\%1_%3%4.crt\n2:http://%1/CertEnroll/%1_%3%4.crt\n3:ldap:///CN=%7,CN=AIA,CN=Public Key Services,CN=Services,%6%11\n0:file://%1/CertEnroll/%1_%3%4.crt' | Out-Null
+Restart-Service certsvc
+`$crlOk = `$false
+for (`$i = 0; `$i -lt 12 -and -not `$crlOk; `$i++) {
+    Start-Sleep -Seconds 5
+    certutil -crl | Out-Null
+    `$crlOk = (`$LASTEXITCODE -eq 0)
+}
+if (`$crlOk) { Write-Host "CA: HTTP CDP/AIA enabled (http://`$env:COMPUTERNAME.cyberark.lab/CertEnroll/)" }
+else { Write-Host "CA: HTTP CDP/AIA set, but CRL publish failed - run 'certutil -crl' on DC01" }
+
 Write-Host "DC post-configuration complete!"
 "@
 
