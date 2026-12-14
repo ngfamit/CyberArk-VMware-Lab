@@ -16,6 +16,7 @@ CLAUDE.local.md
 
 # ── Runtime state (generated during deployment) ──────────────────
 Config/DeployedVMs.xml
+Config/LabConfig.psd1.bak
 
 # ── SSH keys (generated per-VM, machine-specific) ────────────────
 Config/pta_lab_key

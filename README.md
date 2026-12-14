@@ -203,6 +203,8 @@ Main configuration — VM specs, network, domain, and media paths.
 | `LocalAdmin.Password` | `Cyberark!Local2024` | Local admin password on all VMs |
 | `CyberArkMedia.BasePath` | `F:\VMWare\CyberArk-VMware-Lab\Installers` | Root of installer files |
 
+**Optional: `.\Setup-Lab.ps1`** opens a small window for the machine-specific paths (VMware folders, template name, Windows/Rocky/RHEL ISOs, installer folder) and the VMnet name. *Save* changes only those values inside `LabConfig.psd1` and keeps a backup in `Config\LabConfig.psd1.bak`; all other keys, VMs and comments stay. The network and the VM IP addresses are shown read-only. The lab uses `192.168.100.0/24`, and those addresses are also fixed in `CyberArkConfig.psd1`, `Helpers\Setup-client.iss` and several scripts, so set VMnet8 to that subnet instead of changing IPs. *(UNTESTED on a second machine, feedback welcome.)*
+
 ### `Config\CyberArkConfig.psd1`
 CyberArk-specific settings — Vault address, admin credentials, component install paths.
 
@@ -610,6 +612,7 @@ CyberArk-VMware-Lab\
 ├── Templates\
 │   └── unattend-base.xml       # Windows unattended install template
 ├── Installers\                 # CyberArk media — not included, see Prerequisites
+├── Setup-Lab.ps1               # Optional path wizard for Config\LabConfig.psd1
 ├── Deploy-Lab.ps1              # Master orchestrator (base lab)
 └── Deploy-Optional.ps1         # Optional opt-in features (AD/LDAP/reconcile/Conjur)
 ```

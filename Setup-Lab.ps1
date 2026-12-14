@@ -1,11 +1,21 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Interactive path and network configuration wizard for CyberArk Lab.
+    Interactive path configuration wizard for CyberArk Lab.
 .DESCRIPTION
-    Prompts for machine-specific paths (VMware, ISOs, installers, VM storage),
-    network settings, and VM IP addresses, then writes Config\LabConfig.psd1.
-    Run once before Deploy-Lab.ps1 on any new machine.
+    Prompts for machine-specific paths (VMware, ISOs, installers, VM storage)
+    and the VMnet name, then updates exactly those values in
+    Config\LabConfig.psd1. Run once before Deploy-Lab.ps1 on a new machine.
+
+    Save edits the values in place: every other key, VM definition and comment
+    in LabConfig.psd1 stays as it is. A backup of the previous file is written
+    to Config\LabConfig.psd1.bak.
+
+    The lab network (192.168.100.0/24, gateway, DNS and the VM IP addresses)
+    is shown read-only: those addresses are also hard-coded in other files
+    (CyberArkConfig.psd1, Helpers\Setup-client.iss, the DC DNS records, the
+    PTA/PSMP/Conjur scripts), so changing them here alone breaks the lab.
+    Set VMnet8 to 192.168.100.0/24 in VMware's Virtual Network Editor instead.
 #>
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -20,6 +30,28 @@ if (-not (Test-Path $ConfigPath)) {
 }
 $Config = Import-PowerShellDataFile $ConfigPath
 
+# ── config editing (in place, text based) ─────────────────────────────────────
+function ConvertTo-PsdString {
+    # Escape a value for a double-quoted PowerShell string: ` first, then $ and ".
+    param([string]$Value)
+    return $Value.Replace('`', '``').Replace('$', '`$').Replace('"', '`"')
+}
+
+function Set-PsdValue {
+    <#
+      Replace the value of  <Key> = "<old>"  in the psd1 text. The key must occur
+      exactly once as an assignment line (all keys this form edits are unique in
+      LabConfig.psd1). Returns the new text, or $null if the key was not found
+      exactly once.
+    #>
+    param([string]$Text, [string]$Key, [string]$Value)
+    $pattern = '(?m)^(?<pre>[ \t]*' + [regex]::Escape($Key) + '[ \t]*=[ \t]*)"(?:[^"`]|`.)*"'
+    $found = [regex]::Matches($Text, $pattern)
+    if ($found.Count -ne 1) { return $null }
+    $escaped = ConvertTo-PsdString $Value
+    return [regex]::Replace($Text, $pattern, { param($m) $m.Groups['pre'].Value + '"' + $escaped + '"' })
+}
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 function Add-Label {
     param($parent, $text, $x, $y, $w = 160, $h = 20)
@@ -33,11 +65,12 @@ function Add-Label {
 }
 
 function Add-TextBox {
-    param($parent, $value, $x, $y, $w = 200)
+    param($parent, $value, $x, $y, $w = 200, [switch]$ReadOnly)
     $tb          = New-Object System.Windows.Forms.TextBox
     $tb.Text     = $value
     $tb.Location = New-Object System.Drawing.Point($x, $y)
     $tb.Size     = New-Object System.Drawing.Size($w, 23)
+    if ($ReadOnly) { $tb.ReadOnly = $true; $tb.TabStop = $false }
     $parent.Controls.Add($tb)
     return $tb
 }
@@ -80,14 +113,6 @@ function New-GroupBox {
     return $gb
 }
 
-function Get-VMIP {
-    param($role)
-    $vm = $Config.VMs | Where-Object {
-        $r = @($_.Role); $r -contains $role -or $_.Role -eq $role
-    } | Select-Object -First 1
-    if ($vm) { return $vm.IPAddress } else { return "" }
-}
-
 # layout constants
 $GX  = 20    # groupbox x
 $GW  = 706   # groupbox width
@@ -101,7 +126,7 @@ $ROW = 30    # row height
 # ── form (no scroll -- sized to fit all sections) ─────────────────────────────
 $form                 = New-Object System.Windows.Forms.Form
 $form.Text            = "CyberArk Lab - Machine Setup"
-$form.ClientSize      = New-Object System.Drawing.Size(748, 795)
+$form.ClientSize      = New-Object System.Drawing.Size(748, 825)
 $form.StartPosition   = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox     = $false
@@ -131,20 +156,26 @@ Add-Label $gbVM "Template VM name:" $LX $r $LW
 $tbTmplName = Add-TextBox $gbVM $Config.VMware.TemplateName $TX $r 180
 
 # ── ISOs ─────────────────────────────────────────────────────────────────────
+$isoFilter = "ISO files (*.iso)|*.iso|All files (*.*)|*.*"
 $y1 = $y0 + 145 + 6
-$gbISO = New-GroupBox $form "ISO Files" $GX $y1 $GW 100
+$gbISO = New-GroupBox $form "ISO Files" $GX $y1 $GW 130
 $r = 25
 Add-Label $gbISO "Windows Server ISO:" $LX $r $LW
 $tbWinISO = Add-TextBox $gbISO $Config.ISOs.WindowsServer $TX $r $TW
-Add-BrowseButton $gbISO $tbWinISO $BX $r -File -filter "ISO files (*.iso)|*.iso|All files (*.*)|*.*"
+Add-BrowseButton $gbISO $tbWinISO $BX $r -File -filter $isoFilter
 
 $r += $ROW
 Add-Label $gbISO "Rocky Linux ISO:" $LX $r $LW
 $tbRockyISO = Add-TextBox $gbISO $Config.ISOs.RockyLinux $TX $r $TW
-Add-BrowseButton $gbISO $tbRockyISO $BX $r -File -filter "ISO files (*.iso)|*.iso|All files (*.*)|*.*"
+Add-BrowseButton $gbISO $tbRockyISO $BX $r -File -filter $isoFilter
+
+$r += $ROW
+Add-Label $gbISO "RHEL 9 ISO (Conjur only):" $LX $r $LW
+$tbRhelISO = Add-TextBox $gbISO $Config.ISOs.RHEL9 $TX $r $TW
+Add-BrowseButton $gbISO $tbRhelISO $BX $r -File -filter $isoFilter
 
 # ── CyberArk installers ───────────────────────────────────────────────────────
-$y2 = $y1 + 100 + 6
+$y2 = $y1 + 130 + 6
 $gbCA = New-GroupBox $form "CyberArk Installer Media" $GX $y2 $GW 60
 $r = 25
 Add-Label $gbCA "Installers base folder:" $LX $r $LW
@@ -153,7 +184,7 @@ Add-BrowseButton $gbCA $tbCABase $BX $r
 
 # ── Network ───────────────────────────────────────────────────────────────────
 $y3 = $y2 + 60 + 6
-$gbNet = New-GroupBox $form "Network  (changes here update LabConfig.psd1 and scripts)" $GX $y3 $GW 130
+$gbNet = New-GroupBox $form "Network  (addresses fixed: set VMnet8 to 192.168.100.0/24 in the Virtual Network Editor)" $GX $y3 $GW 130
 
 # two columns: left half / right half
 $NLW = 115   # network label width
@@ -165,54 +196,44 @@ $r = 25
 Add-Label $gbNet "VMnet name:" $C1L $r $NLW
 $tbVMNet = Add-TextBox $gbNet $Config.Network.VMNetName $C1T $r $NTW
 Add-Label $gbNet "Subnet mask:" $C2L $r $NLW
-$tbMask = Add-TextBox $gbNet $Config.Network.SubnetMask $C2T $r $NTW
+Add-TextBox $gbNet $Config.Network.SubnetMask $C2T $r $NTW -ReadOnly | Out-Null
 
 $r += $ROW
 Add-Label $gbNet "Subnet (CIDR):" $C1L $r $NLW
-$tbSubnet = Add-TextBox $gbNet $Config.Network.Subnet $C1T $r $NTW
+Add-TextBox $gbNet $Config.Network.Subnet $C1T $r $NTW -ReadOnly | Out-Null
 Add-Label $gbNet "Gateway:" $C2L $r $NLW
-$tbGateway = Add-TextBox $gbNet $Config.Network.Gateway $C2T $r $NTW
+Add-TextBox $gbNet $Config.Network.Gateway $C2T $r $NTW -ReadOnly | Out-Null
 
 $r += $ROW
 Add-Label $gbNet "DNS / DC01 IP:" $C1L $r $NLW
-$tbDNS = Add-TextBox $gbNet $Config.Network.DNS $C1T $r $NTW
+Add-TextBox $gbNet $Config.Network.DNS $C1T $r $NTW -ReadOnly | Out-Null
 
-# ── VM IP Addresses ───────────────────────────────────────────────────────────
+# ── VM IP Addresses (read-only, every VM in LabConfig) ────────────────────────
 $y4 = $y3 + 130 + 6
-$gbIPs = New-GroupBox $form "VM IP Addresses" $GX $y4 $GW 190
+$gbIPs = New-GroupBox $form "VM IP Addresses  (read-only, also hard-coded in other lab files)" $GX $y4 $GW 190
 
-$ILW = 195   # wider labels so "COMP01 (CPM/PVWA/PSM):" fits
-$ITX = 210   # textbox x inside VM IPs group
-$ITW = 110   # enough for any IPv4
-
-$r = 25
-Add-Label $gbIPs "DC01   (Domain Controller):" $LX $r $ILW
-$tbDC01IP = Add-TextBox $gbIPs (Get-VMIP "DomainController") $ITX $r $ITW
-
-$r += $ROW
-Add-Label $gbIPs "VAULT01  (CyberArk Vault):" $LX $r $ILW
-$tbVaultIP = Add-TextBox $gbIPs (Get-VMIP "Vault") $ITX $r $ITW
-
-$r += $ROW
-Add-Label $gbIPs "COMP01  (CPM / PVWA / PSM):" $LX $r $ILW
-$tbCompIP = Add-TextBox $gbIPs (Get-VMIP "CPM") $ITX $r $ITW
-
-$r += $ROW
-Add-Label $gbIPs "PTA01    (optional):" $LX $r $ILW
-$tbPtaIP = Add-TextBox $gbIPs (Get-VMIP "PTA") $ITX $r $ITW
-
-$r += $ROW
-Add-Label $gbIPs "PSMP01  (optional):" $LX $r $ILW
-$tbPsmpIP = Add-TextBox $gbIPs (Get-VMIP "PSMP") $ITX $r $ITW
+$vmLines = foreach ($vm in $Config.VMs) {
+    "{0,-9} {1,-16} {2}" -f $vm.Name, $vm.IPAddress, ((@($vm.Role)) -join ' / ')
+}
+$tbVMList            = New-Object System.Windows.Forms.TextBox
+$tbVMList.Multiline  = $true
+$tbVMList.ReadOnly   = $true
+$tbVMList.TabStop    = $false
+$tbVMList.ScrollBars = "Vertical"
+$tbVMList.Font       = New-Object System.Drawing.Font("Consolas", 9)
+$tbVMList.Location   = New-Object System.Drawing.Point($LX, 25)
+$tbVMList.Size       = New-Object System.Drawing.Size(($GW - 20), 150)
+$tbVMList.Text       = ($vmLines -join "`r`n")
+$gbIPs.Controls.Add($tbVMList)
 
 # ── status + buttons ─────────────────────────────────────────────────────────
 $yB = $y4 + 190 + 8
 
 $lblStatus           = New-Object System.Windows.Forms.Label
 $lblStatus.Location  = New-Object System.Drawing.Point(20, $yB)
-$lblStatus.Size      = New-Object System.Drawing.Size(520, 20)
+$lblStatus.Size      = New-Object System.Drawing.Size(700, 20)
 $lblStatus.ForeColor = [System.Drawing.Color]::DimGray
-$lblStatus.Text      = "All changes write to Config\LabConfig.psd1 -- scripts read from there."
+$lblStatus.Text      = "Save updates only the editable fields in Config\LabConfig.psd1 (backup: LabConfig.psd1.bak)."
 $form.Controls.Add($lblStatus)
 
 $btnOK             = New-Object System.Windows.Forms.Button
@@ -250,130 +271,56 @@ $btnOK.Add_Click({
         if ($ans -eq 'No') { return }
     }
 
-    $newConfig = @"
-@{
-    # === VMware Settings ===
-    VMware = @{
-        WorkstationPath = "$($tbVMWPath.Text)"
-        VMRunPath       = "$vmrunDerived"
-        DefaultVMFolder = "$($tbVMFolder.Text)"
-        TemplateFolder  = "$($tbTmplFolder.Text)"
-        TemplateName    = "$($tbTmplName.Text)"
+    # key -> new value; RHEL9 is optional (older configs may not have it)
+    $edits = [ordered]@{
+        WorkstationPath = $tbVMWPath.Text
+        VMRunPath       = $vmrunDerived
+        DefaultVMFolder = $tbVMFolder.Text
+        TemplateFolder  = $tbTmplFolder.Text
+        TemplateName    = $tbTmplName.Text
+        WindowsServer   = $tbWinISO.Text
+        RockyLinux      = $tbRockyISO.Text
+        RHEL9           = $tbRhelISO.Text
+        BasePath        = $tbCABase.Text
+        VMNetName       = $tbVMNet.Text
     }
-
-    # === ISO Paths ===
-    ISOs = @{
-        WindowsServer = "$($tbWinISO.Text)"
-        RockyLinux    = "$($tbRockyISO.Text)"
-    }
-
-    # === CyberArk Installation Media ===
-    CyberArkMedia = @{
-        BasePath           = "$($tbCABase.Text)"
-        VaultFolder        = "Server"
-        VaultInstaller     = "Server\setup.exe"
-        CPMFolder          = "CPM"
-        PVWAFolder         = "PVWA"
-        PSMFolder          = "PSM"
-        MasterKeyFolder    = "keys\master"
-        OperatorKeyFolder  = "keys\operator"
-        LicenseFile        = "License\License.xml"
-        ClientFolder       = "Client\Client"
-        PTAFolder          = "PTA"
-        PSMPFolder         = "PSMP"
-    }
-
-    # === Network Configuration ===
-    Network = @{
-        Type       = "NAT"
-        VMNetName  = "$($tbVMNet.Text)"
-        Subnet     = "$($tbSubnet.Text)"
-        Gateway    = "$($tbGateway.Text)"
-        DNS        = "$($tbDNS.Text)"
-        SubnetMask = "$($tbMask.Text)"
-    }
-
-    # === Domain Configuration ===
-    Domain = @{
-        Name             = "$($Config.Domain.Name)"
-        NetBIOSName      = "$($Config.Domain.NetBIOSName)"
-        SafeModePassword = "$($Config.Domain.SafeModePassword)"
-        DomainAdminUser  = "$($Config.Domain.DomainAdminUser)"
-        DomainAdminPass  = "$($Config.Domain.DomainAdminPass)"
-    }
-
-    # === Local Admin ===
-    LocalAdmin = @{
-        Username = "$($Config.LocalAdmin.Username)"
-        Password = "$($Config.LocalAdmin.Password)"
-    }
-
-    # === VM Definitions ===
-    VMs = @(
-        @{
-            Name        = "DC01"
-            Role        = "DomainController"
-            CPUs        = 2
-            MemoryMB    = 4096
-            DiskGB      = 30
-            IPAddress   = "$($tbDC01IP.Text)"
-            OS          = "WindowsServer2022"
-            Description = "Domain Controller, DNS, CA"
-        },
-        @{
-            Name        = "VAULT01"
-            Role        = "Vault"
-            CPUs        = 2
-            MemoryMB    = 4096
-            DiskGB      = 30
-            IPAddress   = "$($tbVaultIP.Text)"
-            OS          = "WindowsServer2022"
-            Description = "CyberArk Primary Vault"
-        },
-        @{
-            Name        = "COMP01"
-            Role        = @("CPM", "PVWA", "PSM")
-            CPUs        = 4
-            MemoryMB    = 8192
-            DiskGB      = 60
-            IPAddress   = "$($tbCompIP.Text)"
-            OS          = "WindowsServer2022"
-            Description = "CyberArk Components Server"
-        },
-        @{
-            Name        = "PTA01"
-            Role        = "PTA"
-            CPUs        = 4
-            MemoryMB    = 8192
-            DiskGB      = 60
-            IPAddress   = "$($tbPtaIP.Text)"
-            OS          = "RockyLinux9"
-            Description = "CyberArk Privileged Threat Analytics"
-        },
-        @{
-            Name        = "PSMP01"
-            Role        = "PSMP"
-            CPUs        = 2
-            MemoryMB    = 4096
-            DiskGB      = 40
-            IPAddress   = "$($tbPsmpIP.Text)"
-            OS          = "RockyLinux9"
-            Description = "CyberArk PSM for SSH Proxy"
-        }
-    )
-}
-"@
+    $optional = @('RHEL9')
 
     try {
+        $text = [System.IO.File]::ReadAllText($ConfigPath)
+        $notFound = @()
+        foreach ($key in $edits.Keys) {
+            $new = Set-PsdValue -Text $text -Key $key -Value $edits[$key]
+            if ($null -eq $new) {
+                if ($optional -contains $key -and [string]::IsNullOrEmpty($edits[$key])) { continue }
+                $notFound += $key
+                continue
+            }
+            $text = $new
+        }
+        if ($notFound.Count -gt 0) {
+            [System.Windows.Forms.MessageBox]::Show(
+                "Not saved. These keys were not found exactly once in LabConfig.psd1:`n`n" +
+                ($notFound -join "`n") + "`n`nEdit the file by hand or restore it from git.",
+                "Error", 'OK', 'Error') | Out-Null
+            return
+        }
+
+        # the result must still be a valid data file before it replaces the old one
+        $tmp = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetTempFileName(), '.psd1')
         $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-        [System.IO.File]::WriteAllText($ConfigPath, $newConfig, $utf8NoBom)
+        [System.IO.File]::WriteAllText($tmp, $text, $utf8NoBom)
+        try { Import-PowerShellDataFile $tmp | Out-Null } finally { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+
+        Copy-Item $ConfigPath "$ConfigPath.bak" -Force
+        [System.IO.File]::WriteAllText($ConfigPath, $text, $utf8NoBom)
         $lblStatus.Text      = "Saved to $ConfigPath"
         $lblStatus.ForeColor = [System.Drawing.Color]::Green
         $form.DialogResult   = 'OK'
         $form.Close()
     } catch {
         [System.Windows.Forms.MessageBox]::Show(
-            "Failed to save:`n$($_.Exception.Message)",
+            "Failed to save (LabConfig.psd1 unchanged):`n$($_.Exception.Message)",
             "Error", 'OK', 'Error') | Out-Null
     }
 })
